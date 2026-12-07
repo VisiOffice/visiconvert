@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { type Client } from "./api";
-type Key = { id: string; name: string; prefix: string; scopes: string[]; expires_at: string | null; revoked_at: string | null; last_used_at: string | null; version: number };
+type Key = { id: string; name: string; prefix: string; scopes: string[]; expires_at: string | null; revoked_at: string | null; last_used_at: string | null; rejected_at: string | null; rejected_count: number; version: number };
 type Data = { keys: Key[]; history: { id: number; kind: string; actor: string; created_at: string }[] };
 type Expiry = "never" | "24h" | "7d" | "30d" | "90d" | "custom";
 const writeScopes = [
@@ -19,6 +19,7 @@ const presets: { label: string; name: string; scopes: string[]; expiry: Expiry }
 ];
 const hours: Record<string, number> = { "24h": 24, "7d": 168, "30d": 720, "90d": 2160 };
 function status(k: Key) { return k.revoked_at ? "Revoked" : k.expires_at && new Date(k.expires_at) <= new Date() ? "Expired" : "Active"; }
+function recent(v: string | null, days: number) { return !!v && Date.now() - new Date(v).getTime() < days * 864e5; }
 function when(v: string | null, none: string) { return v ? new Date(v).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : none; }
 
 export function ApiKeys({ api, setup = false }: { api: Client; setup?: boolean }) {
@@ -60,10 +61,12 @@ export function ApiKeys({ api, setup = false }: { api: Client; setup?: boolean }
   function create(e: FormEvent) { e.preventDefault(); void change("/api-keys", { name, scopes, expires_at: expiresAt() }); }
   const active = data?.keys.filter(k => status(k) === "Active") ?? [];
   const inactive = data?.keys.filter(k => status(k) !== "Active") ?? [];
+  const rejected = data?.keys.filter(k => recent(k.rejected_at, 7)) ?? [];
+  const expiring = active.filter(k => k.expires_at && new Date(k.expires_at).getTime() - Date.now() < 3 * 864e5 && recent(k.last_used_at, 1));
   const row = (k: Key) => <article className="key-row" key={k.id} aria-label={`API key ${k.name}`}>
     <div className="key-main"><strong>{k.name}</strong><code>{k.prefix}…</code><span className={`badge ${status(k) === "Active" ? "qualified" : ""}`}><i />{status(k)}</span></div>
     <div className="key-scopes">{k.scopes.map(s => <span key={s} className={`chip ${highRisk.includes(s) ? "chip-risk" : ""}`}>{s}</span>)}</div>
-    <small className="key-meta">Expires {when(k.expires_at, "never")} · Last used {when(k.last_used_at, "never")}</small>
+    <small className="key-meta">Expires {when(k.expires_at, "never")} · Last used {when(k.last_used_at, "never")}{k.rejected_at && <span className="key-rejected"> · Rejected {k.rejected_count === 1 ? "once" : `${k.rejected_count} times`}, last {when(k.rejected_at, "")}</span>}</small>
     {!k.revoked_at && <div className="site-actions"><button className="secondary" disabled={busy || !!secret} onClick={() => setConfirmation({ key: k, action: "rotate" })}>Rotate key</button><button className="secondary" disabled={busy} onClick={() => setConfirmation({ key: k, action: "revoke" })}>Revoke key</button></div>}
     {confirmation?.key.id === k.id && <div className="notice key-confirm"><p>{confirmation.action === "rotate" ? "Rotate" : "Revoke"} “{k.name}”? Its current secret stops working immediately.{confirmation.action === "rotate" && " The replacement keeps its permissions and expiration. For an overlap period, create a separate key, update the integration, then revoke the old key."}</p><div className="site-actions"><button className="primary" disabled={busy} onClick={() => void change(`/api-keys/${k.id}/${confirmation.action}`, { version: k.version, ...(confirmation.action === "rotate" ? { key: { name: k.name, scopes: k.scopes, expires_at: k.expires_at } } : {}) })}>Confirm {confirmation.action}</button><button className="secondary" disabled={busy} onClick={() => setConfirmation(null)}>Keep current key</button></div></div>}
   </article>;
@@ -71,6 +74,8 @@ export function ApiKeys({ api, setup = false }: { api: Client; setup?: boolean }
   return <div className="conversion-layout">
     {error && <p className="error" role="alert">{error}</p>}
     {notice && <p className="notice" role="status">{notice}</p>}
+    {rejected.map(k => <p className="error" role="alert" key={`rejected-${k.id}`}>Something is still using “{k.name}” ({k.prefix}…), but that key {k.revoked_at ? "was revoked" : status(k) === "Expired" ? "has expired" : "no longer works"}. Its requests are being rejected; the last one was {when(k.rejected_at, "")}. Create a new key and put it into that system.</p>)}
+    {expiring.map(k => <p className="notice" role="status" key={`expiring-${k.id}`}>“{k.name}” ({k.prefix}…) expires {when(k.expires_at, "")} and is still in use. Create a key that lasts longer and swap it in before then.</p>)}
     {secret && <section className="card site-panel"><h2>Save your new API key</h2><p>This secret cannot be retrieved again. Store it in your password or secret manager, never in agent chat. Leaving this page clears it from the screen.</p><textarea aria-label="New API key" className="site-code" readOnly value={secret} rows={3} /><div className="site-actions"><button className="secondary" onClick={() => void navigator.clipboard?.writeText(secret)}>Copy</button><button className="secondary" onClick={() => { setSecret(""); setNotice(""); }}>I saved the key</button></div></section>}
 
     <section className="card site-panel">

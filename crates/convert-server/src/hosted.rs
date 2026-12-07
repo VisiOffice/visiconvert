@@ -111,6 +111,11 @@ pub fn routes(app: Shared) -> Router<Shared> {
         )
         .route("/internal/cloud/launch", post(launch))
         .route("/internal/cloud/revoke-user", post(revoke_user))
+        .route("/internal/cloud/api-key-alerts", post(api_key_alerts))
+        .route(
+            "/internal/cloud/api-key-alerts/ack",
+            post(acknowledge_api_key_alerts),
+        )
         .route(
             "/internal/cloud/workspaces/{workspace}/signalwire",
             post(super::signalwire::save_managed),
@@ -260,6 +265,34 @@ async fn revoke_user(State(app): State<Shared>, Json(input): Json<RevokeUser>) -
     Ok(Json(
         json!({"user_id":input.user_id,"credential_version":version}),
     ))
+}
+async fn api_key_alerts(State(app): State<Shared>) -> Api<Value> {
+    Ok(Json(json!({"alerts": app.store.api_key_alerts().await?})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlertAck {
+    key_id: Uuid,
+    kind: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlertAcks {
+    alerts: Vec<AlertAck>,
+}
+async fn acknowledge_api_key_alerts(
+    State(app): State<Shared>,
+    Json(input): Json<AlertAcks>,
+) -> Api<Value> {
+    if input.alerts.len() > 500 {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "Too many alerts".into()));
+    }
+    for alert in &input.alerts {
+        app.store
+            .acknowledge_api_key_alert(alert.key_id, &alert.kind)
+            .await?;
+    }
+    Ok(Json(json!({"ok": true})))
 }
 #[derive(Deserialize)]
 struct Start {

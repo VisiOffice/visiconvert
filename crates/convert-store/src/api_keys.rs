@@ -55,14 +55,14 @@ impl KeyInput {
         Ok(())
     }
 }
-const METADATA: &str = "SELECT id,name,prefix,scopes,expires_at,revoked_at,created_at,last_used_at,version FROM workspace_api_keys WHERE workspace_id=$1 ORDER BY (revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())) DESC,created_at DESC,id LIMIT 200";
+const METADATA: &str = "SELECT id,name,prefix,scopes,expires_at,revoked_at,created_at,last_used_at,rejected_at,rejected_count,version FROM workspace_api_keys WHERE workspace_id=$1 ORDER BY (revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())) DESC,created_at DESC,id LIMIT 200";
 impl Store {
     pub async fn api_keys(&self) -> Result<Value> {
         let rows = sqlx::query(METADATA)
             .bind(self.workspace)
             .fetch_all(&self.pool)
             .await?;
-        let keys:Vec<Value>=rows.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"prefix":r.get::<String,_>("prefix"),"scopes":r.get::<Vec<String>,_>("scopes"),"expires_at":r.get::<Option<DateTime<Utc>>,_>("expires_at"),"revoked_at":r.get::<Option<DateTime<Utc>>,_>("revoked_at"),"created_at":r.get::<DateTime<Utc>,_>("created_at"),"last_used_at":r.get::<Option<DateTime<Utc>>,_>("last_used_at"),"version":r.get::<i32,_>("version")})).collect();
+        let keys:Vec<Value>=rows.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"prefix":r.get::<String,_>("prefix"),"scopes":r.get::<Vec<String>,_>("scopes"),"expires_at":r.get::<Option<DateTime<Utc>>,_>("expires_at"),"revoked_at":r.get::<Option<DateTime<Utc>>,_>("revoked_at"),"created_at":r.get::<DateTime<Utc>,_>("created_at"),"last_used_at":r.get::<Option<DateTime<Utc>>,_>("last_used_at"),"rejected_at":r.get::<Option<DateTime<Utc>>,_>("rejected_at"),"rejected_count":r.get::<i64,_>("rejected_count"),"version":r.get::<i32,_>("version")})).collect();
         let history:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(e)-'workspace_id' FROM api_key_events e WHERE workspace_id=$1 ORDER BY id DESC LIMIT 100").bind(self.workspace).fetch_all(&self.pool).await?;
         Ok(json!({"keys":keys,"history":history}))
     }
@@ -160,7 +160,10 @@ impl Store {
         }
         let row=sqlx::query("SELECT k.*,w.name AS workspace_name FROM workspace_api_keys k JOIN workspaces w ON w.id=k.workspace_id LEFT JOIN hosted_workspaces h ON h.workspace_id=k.workspace_id LEFT JOIN hosted_memberships m ON m.workspace_id=k.workspace_id AND m.user_id=k.owner_id LEFT JOIN hosted_users u ON u.user_id=k.owner_id WHERE k.secret_hash=$1 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>now()) AND ((k.owner_id IS NULL AND h.workspace_id IS NULL) OR (k.owner_id IS NOT NULL AND h.enabled AND m.enabled AND m.role='owner' AND u.credential_version=k.credential_version))")
             .bind(digest(secret)).fetch_optional(&self.pool).await?;
-        let Some(r) = row else { return Ok(None) };
+        let Some(r) = row else {
+            self.record_rejected_key(secret).await?;
+            return Ok(None);
+        };
         let id: Uuid = r.get("id");
         let updated=sqlx::query("UPDATE workspace_api_keys SET last_used_at=now(),rate_count=CASE WHEN rate_started_at<=now()-interval '1 minute' THEN 1 ELSE rate_count+1 END,rate_started_at=CASE WHEN rate_started_at<=now()-interval '1 minute' THEN now() ELSE rate_started_at END WHERE id=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()) AND (rate_count<120 OR rate_started_at<=now()-interval '1 minute')")
             .bind(id).execute(&self.pool).await?;
@@ -179,6 +182,31 @@ impl Store {
             credential_version: r.get("credential_version"),
             scopes: r.get("scopes"),
         }))
+    }
+    /// A well-formed secret that names a known key which no longer authenticates
+    /// (expired, revoked, or its owner's credentials changed). Counted on the key so the
+    /// owner can be told that something still uses it; one history event per key per day.
+    async fn record_rejected_key(&self, secret: &str) -> Result<()> {
+        sqlx::query("WITH k AS (SELECT id,workspace_id,rejected_at AS before FROM workspace_api_keys WHERE secret_hash=$1 FOR UPDATE), u AS (UPDATE workspace_api_keys w SET rejected_at=now(),rejected_count=w.rejected_count+1 FROM k WHERE w.id=k.id RETURNING w.id,w.workspace_id,k.before) INSERT INTO api_key_events(workspace_id,key_id,kind,actor) SELECT workspace_id,id,'rejected','API request' FROM u WHERE before IS NULL OR before<now()-interval '1 day'")
+            .bind(digest(secret)).execute(&self.pool).await?;
+        Ok(())
+    }
+    /// Alerts the hosted cloud should email to workspace owners, across hosted workspaces:
+    /// `expiring`: an active key that expires within 3 days and is still in use more than
+    /// an hour after it was created (so one-off setup keys stay quiet); sent once per key.
+    /// `rejected`: a key still presented after it stopped working; at most once a day.
+    pub async fn api_key_alerts(&self) -> Result<Vec<Value>> {
+        Ok(sqlx::query_scalar("SELECT jsonb_build_object('kind',a.kind,'key_id',k.id,'workspace_id',k.workspace_id,'name',k.name,'prefix',k.prefix,'expires_at',k.expires_at,'revoked_at',k.revoked_at,'last_used_at',k.last_used_at,'rejected_at',k.rejected_at,'rejected_count',k.rejected_count) FROM workspace_api_keys k JOIN hosted_workspaces h ON h.workspace_id=k.workspace_id AND h.enabled CROSS JOIN LATERAL (SELECT 'expiring' AS kind WHERE k.revoked_at IS NULL AND k.expires_at>now() AND k.expires_at<=now()+interval '3 days' AND k.last_used_at>=now()-interval '1 day' AND k.last_used_at>k.created_at+interval '1 hour' AND k.expiry_notified_at IS NULL UNION ALL SELECT 'rejected' WHERE k.rejected_at IS NOT NULL AND (k.rejection_notified_at IS NULL OR (k.rejected_at>k.rejection_notified_at AND k.rejection_notified_at<=now()-interval '1 day'))) a ORDER BY k.workspace_id,k.id LIMIT 500")
+            .fetch_all(&self.pool).await?)
+    }
+    pub async fn acknowledge_api_key_alert(&self, key: Uuid, kind: &str) -> Result<()> {
+        let sql = match kind {
+            "expiring" => "UPDATE workspace_api_keys SET expiry_notified_at=now() WHERE id=$1",
+            "rejected" => "UPDATE workspace_api_keys SET rejection_notified_at=now() WHERE id=$1",
+            _ => return Err(ValidationError("Unknown alert kind").into()),
+        };
+        sqlx::query(sql).bind(key).execute(&self.pool).await?;
+        Ok(())
     }
     pub async fn api_identity(&self, session: &str) -> Result<(Uuid, i64)> {
         let r=sqlx::query("SELECT user_id,credential_version FROM hosted_sessions WHERE token_hash=$1 AND workspace_id=$2 AND expires_at>now()")

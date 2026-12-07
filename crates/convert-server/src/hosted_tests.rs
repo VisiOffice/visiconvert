@@ -774,3 +774,251 @@ async fn unified_handoff_requires_app_origin_cookie_owner_and_single_use() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[tokio::test]
+#[ignore = "requires VISICONVERT_TEST_DATABASE_URL pointing to a disposable Postgres database"]
+async fn api_key_alerts_report_keys_expiring_in_use_and_keys_still_presented_after_they_stop_working()
+ {
+    let database = std::env::var("VISICONVERT_TEST_DATABASE_URL").unwrap();
+    let store = Store::connect(&database, Uuid::new_v4()).await.unwrap();
+    store.migrate().await.unwrap();
+    let service = "c".repeat(64);
+    let app = Arc::new(App {
+        store: store.clone(),
+        api_key: "a".repeat(64),
+        public_url: "http://127.0.0.1:3100".into(),
+        twilio_account: None,
+        twilio_token: None,
+        vault: None,
+        twilio_client: convert_adapters::twilio_api::Client::new().unwrap(),
+        signalwire_client: convert_adapters::signalwire_api::Client::new().unwrap(),
+        google: None,
+        google_client: convert_adapters::google_api::Client::new().unwrap(),
+        microsoft: Default::default(),
+        meta: Default::default(),
+        cloud: Some(hosted::Config {
+            service_key: service.clone(),
+            cloud_origin: "http://127.0.0.1:3200".into(),
+            app_origin: None,
+        }),
+    });
+    let workspace = Uuid::new_v4();
+    let owner = Uuid::new_v4();
+    assert_eq!(
+        call(
+            app.clone(),
+            "POST",
+            "/internal/cloud/workspaces",
+            &service,
+            json!({"workspace_id":workspace,"user_id":owner,"name":"Key alerts"}),
+            &[]
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let insert = |id: Uuid,
+                  secret: String,
+                  expires: &'static str,
+                  created: &'static str,
+                  used: Option<&'static str>| {
+        let pool = store.pool.clone();
+        async move {
+            sqlx::query("INSERT INTO workspace_api_keys(id,workspace_id,owner_id,name,prefix,secret_hash,scopes,expires_at,created_at,last_used_at) VALUES($1,$2,$3,'Integration',$4,$5,ARRAY['read'],now()+$6::interval,now()-$7::interval,now()-$8::interval)")
+                .bind(id)
+                .bind(workspace)
+                .bind(owner)
+                .bind(&secret[..15])
+                .bind(convert_store::api_keys::digest(&secret))
+                .bind(expires)
+                .bind(created)
+                .bind(used)
+                .execute(&pool).await.unwrap();
+        }
+    };
+    let run = Uuid::new_v4().simple().to_string();
+    let secret = |n: char| format!("vc_key_{}{}", n.to_string().repeat(32), run);
+    let expired = Uuid::new_v4();
+    insert(expired, secret('1'), "-1 hour", "2 days", Some("2 hours")).await;
+    let expiring = Uuid::new_v4();
+    insert(
+        expiring,
+        secret('2'),
+        "2 days",
+        "3 hours",
+        Some("10 minutes"),
+    )
+    .await;
+    let setup_only = Uuid::new_v4();
+    insert(
+        setup_only,
+        secret('3'),
+        "20 hours",
+        "3 hours",
+        Some("2 hours 50 minutes"),
+    )
+    .await;
+
+    for _ in 0..2 {
+        assert_eq!(
+            call(
+                app.clone(),
+                "GET",
+                "/api/v1/workspace",
+                &secret('1'),
+                Value::Null,
+                &[]
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let (count, events): (i64, i64) = sqlx::query_as("SELECT rejected_count,(SELECT count(*) FROM api_key_events WHERE key_id=$1 AND kind='rejected') FROM workspace_api_keys WHERE id=$1")
+        .bind(expired).fetch_one(&store.pool).await.unwrap();
+    assert_eq!(
+        (count, events),
+        (2, 1),
+        "every rejection counts; history once a day"
+    );
+
+    let ours = |alerts: &Value| -> Vec<(String, String)> {
+        let mut found: Vec<(String, String)> = alerts["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["workspace_id"] == json!(workspace))
+            .map(|a| {
+                (
+                    a["kind"].as_str().unwrap().into(),
+                    a["key_id"].as_str().unwrap().into(),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let alerts = value(
+        call(
+            app.clone(),
+            "POST",
+            "/internal/cloud/api-key-alerts",
+            &service,
+            json!({}),
+            &[],
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        ours(&alerts),
+        vec![
+            ("expiring".into(), expiring.to_string()),
+            ("rejected".into(), expired.to_string())
+        ],
+        "a key used only during its first hour does not alert"
+    );
+    assert_eq!(
+        call(
+            app.clone(),
+            "POST",
+            "/internal/cloud/api-key-alerts",
+            &"a".repeat(64),
+            json!({}),
+            &[]
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            app.clone(),
+            "POST",
+            "/internal/cloud/api-key-alerts/ack",
+            &service,
+            json!({"alerts":[{"key_id":expiring,"kind":"expiring"},{"key_id":expired,"kind":"rejected"}]}),
+            &[]
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let alerts = value(
+        call(
+            app.clone(),
+            "POST",
+            "/internal/cloud/api-key-alerts",
+            &service,
+            json!({}),
+            &[],
+        )
+        .await,
+    )
+    .await;
+    assert!(ours(&alerts).is_empty());
+
+    // Another rejection the same day stays quiet; a day after the last email it alerts again.
+    call(
+        app.clone(),
+        "GET",
+        "/api/v1/workspace",
+        &secret('1'),
+        Value::Null,
+        &[],
+    )
+    .await;
+    let alerts = value(
+        call(
+            app.clone(),
+            "POST",
+            "/internal/cloud/api-key-alerts",
+            &service,
+            json!({}),
+            &[],
+        )
+        .await,
+    )
+    .await;
+    assert!(ours(&alerts).is_empty());
+    sqlx::query(
+        "UPDATE workspace_api_keys SET rejection_notified_at=now()-interval '25 hours' WHERE id=$1",
+    )
+    .bind(expired)
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    let alerts = value(
+        call(
+            app.clone(),
+            "POST",
+            "/internal/cloud/api-key-alerts",
+            &service,
+            json!({}),
+            &[],
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        ours(&alerts),
+        vec![("rejected".into(), expired.to_string())]
+    );
+
+    let keys = Store {
+        pool: store.pool.clone(),
+        workspace,
+    }
+    .api_keys()
+    .await
+    .unwrap();
+    let row = keys["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == json!(expired))
+        .unwrap()
+        .clone();
+    assert_eq!(row["rejected_count"], json!(3));
+    assert!(row["rejected_at"].is_string());
+}
