@@ -1575,6 +1575,7 @@ select.goal-select { text-transform: none; }
 .key-scopes .chip { padding: 3px 6px; font-size: 9px; }
 .chip.chip-risk { border-color: #f0d5b0; background: #fbf1e0; color: #a07a3f; }
 .key-meta { grid-area: meta; color: #86917c; }
+.key-rejected { color: #b3261e; font-weight: 600; }
 .key-row > .site-actions { grid-area: actions; justify-content: flex-end; gap: 8px; }
 .key-confirm { grid-area: confirm; }
 .key-inactive { margin-top: 12px; }

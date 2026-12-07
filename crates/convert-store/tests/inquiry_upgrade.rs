@@ -237,9 +237,6 @@ async fn migration_preserves_existing_reviews_ids_and_booking_values() {
     assert_eq!(after.lead.notes, "Existing notes");
     assert_eq!(after.lead.version, 7);
     assert_eq!(after.lead.booked_minor, 12005);
-    let keys = store.api_keys().await.unwrap();
-    assert!(keys["keys"].as_array().unwrap().is_empty());
-    assert!(keys["history"].as_array().unwrap().is_empty());
     let conversions = store.conversion_preview().await.unwrap();
     assert_eq!(conversions["settings"]["version"], 0);
     assert!(conversions["jobs"].as_array().unwrap().is_empty());
@@ -263,9 +260,18 @@ async fn migration_preserves_existing_reviews_ids_and_booking_values() {
         include_str!("../migrations/0024_conversions_send_scope.sql"),
         include_str!("../migrations/0025_google_conversion_review.sql"),
         include_str!("../migrations/0026_multi_pool_dni.sql"),
+        include_str!("../migrations/0027_microsoft_ads.sql"),
+        include_str!("../migrations/0028_activity_indexes.sql"),
+        include_str!("../migrations/0029_meta_capi.sql"),
+        include_str!("../migrations/0030_oauth_auth_failed.sql"),
+        include_str!("../migrations/0031_chat_leads.sql"),
+        include_str!("../migrations/0032_api_key_alerts.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pool).await.unwrap();
     }
+    let keys = store.api_keys().await.unwrap();
+    assert!(keys["keys"].as_array().unwrap().is_empty());
+    assert!(keys["history"].as_array().unwrap().is_empty());
     let upgraded = store.dni_pool(site).await.unwrap();
     assert_eq!(upgraded["pools"].as_array().unwrap().len(), 1);
     assert_eq!(upgraded["pool"]["version"], 7);

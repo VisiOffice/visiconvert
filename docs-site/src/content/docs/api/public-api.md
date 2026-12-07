@@ -56,6 +56,14 @@ checks reflect Rails' current recorded subscription state; normal Stripe webhook
 processing still applies. Rails is required for hosted API availability: a failed
 check returns 503, without a grace period. Self-hosted keys have no Rails dependency.
 
+When a request presents a key that no longer works (expired, revoked, or invalidated
+by an owner change), the key's row in **API Keys** shows how many times it was
+rejected and when, and the page warns that something still uses it. The page also
+warns when an active key expires within three days and was used in the last day.
+Hosted workspaces email the owner for both: once per expiring key, and at most once
+a day per rejected key. A key used only in its first hour, such as a one-off setup
+key, does not trigger the expiry email.
+
 ## Authentication
 
 Base URL: `https://workspaces.visiconvert.com/api/v1` for hosted workspaces; your own engine origin plus `/api/v1` for self-hosting. Existing integrations can keep this address when the hosted browser app moves to the unified account interface.
