@@ -1,8 +1,10 @@
 # Kamal deploy for the hosted engine and web app at workspaces.visiconvert.com. The runbook is
 # docs/kamal.md in the private Cloud repository. Self-hosters use compose.yaml instead.
 #
-# Set VISICONVERT_KAMAL_HOST to the server's address. proxy.run must match Cloud's deploy.yml,
-# because both apps share one kamal-proxy.
+# Set VISICONVERT_KAMAL_HOST to the server's address and, if it is reached through a jump host,
+# VISICONVERT_KAMAL_SSH_PROXY. proxy.run must match Cloud's deploy.yml, because both apps share one
+# kamal-proxy. Secrets stay on the server in /opt/visiconvert-cloud/engine.env, read by Docker at
+# container start, so they never pass through the deploying machine.
 service: visiconvert-engine
 image: regatlas-llc/visiconvert-engine
 
@@ -14,6 +16,7 @@ servers:
     cmd: -c "convert-server migrate && exec convert-server serve"
     options:
       entrypoint: /bin/sh
+      env-file: /opt/visiconvert-cloud/engine.env
       read-only: true
       tmpfs: /tmp
       cap-drop: ALL
@@ -21,6 +24,12 @@ servers:
       memory: 512m
       cpus: 1
       pids-limit: 128
+
+ssh:
+  user: root
+<% if ENV["VISICONVERT_KAMAL_SSH_PROXY"] %>
+  proxy: <%= ENV["VISICONVERT_KAMAL_SSH_PROXY"] %>
+<% end %>
 
 deploy_timeout: 120
 
@@ -36,7 +45,7 @@ proxy:
   healthcheck:
     path: /health
   run:
-    http_port: 43180
+    http_port: 43111
     https_port: 43543
     bind_ips:
       - 127.0.0.1
@@ -51,22 +60,6 @@ builder:
   arch: amd64
   target: app
 
-env:
-  clear:
-    PUBLIC_URL: https://workspaces.visiconvert.com
-    LISTEN_ADDR: 0.0.0.0:3100
-    VISICONVERT_CLOUD_ORIGIN: https://cloud.visiconvert.com
-    VISICONVERT_APP_ORIGIN: https://cloud.visiconvert.com
-  secret:
-    - DATABASE_URL
-    - VISICONVERT_API_KEY
-    - VISICONVERT_CLOUD_SERVICE_KEY
-    - VISICONVERT_ENCRYPTION_KEY
-    - VISICONVERT_GOOGLE_CLIENT_ID
-    - VISICONVERT_GOOGLE_CLIENT_SECRET
-    - VISICONVERT_MICROSOFT_CLIENT_ID
-    - VISICONVERT_MICROSOFT_CLIENT_SECRET
-    - VISICONVERT_MICROSOFT_DEVELOPER_TOKEN
 
 logging:
   options:

@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 # Capture the migrated state and confirm containers and public health.
 set -euo pipefail
-ssh "root@${KAMAL_HOSTS%%,*}" 'python3 /opt/visiconvert-cloud/ops/ops.py backup && python3 /opt/visiconvert-cloud/ops/ops.py monitor'
+ssh ${VISICONVERT_KAMAL_SSH_PROXY:+-J "$VISICONVERT_KAMAL_SSH_PROXY"} "root@${KAMAL_HOSTS%%,*}" 'python3 /opt/visiconvert-cloud/ops/ops.py backup && python3 /opt/visiconvert-cloud/ops/ops.py monitor'
