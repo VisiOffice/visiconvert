@@ -28,7 +28,7 @@ https://YOUR_ENGINE/webhooks/signalwire/workspaces/WORKSPACE_ID/status
 
 Use the displayed engine URLs; do not construct them from the billing/marketing domain. Keep the paths and query-free URLs exact. VisiConvert returns `<Dial>` with a signed completion callback and recording explicitly disabled.
 
-Place a real call, answer at the forwarding destination, hang up and inspect the inquiry. Check the source/campaign, destination result and duration. “Destination answered” can mean voicemail or an IVR; it does not prove a human answered. Status callbacks are best effort. A received signed callback only verifies callback delivery/signing; it does not prove the destination rang. Configure independent carrier fallback before moving production calls.
+Place a real call, answer at the forwarding destination, hang up and inspect the inquiry. Check the source/campaign, destination result and duration. “Destination answered” can mean voicemail or an IVR; it does not prove a human answered. Status callbacks are best effort. A received signed callback only verifies callback delivery/signing; it does not prove the destination rang. Before moving production calls, make sure each number has a [carrier fallback](/guides/carrier-fallback/), and test it with VisiConvert stopped.
 
 For DNI, add the registered numbers to a site's pool and follow [dynamic number insertion](/guides/dynamic-numbers/). Assignment, cooldown, late-call evidence, consent and fallback rules are shared across providers. Keep numbers dedicated to their pools. Verify a visit, number swap and real call on one site before expanding.
 

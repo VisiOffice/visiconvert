@@ -82,6 +82,15 @@ const pageMeta: Record<Page, { group: string; eyebrow?: string; title?: string; 
 };
 type SetupEvidence = { sites: { last_session_at: string | null }[]; numbers: { last_call_at: string | null }[] };
 type HostedShell = { token: string; onManage: () => void; onSignOut: () => Promise<void>; onExpired: () => void };
+/** What each carrier fallback state means for callers when VisiConvert is unreachable. */
+const FALLBACK_LABELS: Record<NonNullable<TrackingNumber["fallback"]>, [string, string]> = {
+  active: ["Active", "Rings through at the carrier if VisiConvert is down"],
+  out_of_date: ["Out of date", "Falls back to an earlier destination"],
+  custom: ["Your own", "Keeps the fallback URL set in the carrier"],
+  none: ["Not set", "Callers hear a carrier error if VisiConvert is down"],
+  not_applicable: ["n/a", "Demo number"],
+};
+
 export default function App({ hosted }: { hosted?: HostedShell }) {
   const [key, setKey] = useState(hosted?.token || "");
   const [setupKey, setSetupKey] = useState(false);
@@ -600,6 +609,7 @@ export default function App({ hosted }: { hosted?: HostedShell }) {
                           <th>Tracking number</th>
                           <th>Source / campaign</th>
                           <th>Forwards to</th>
+                          <th>Carrier fallback</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -620,6 +630,10 @@ export default function App({ hosted }: { hosted?: HostedShell }) {
                                   ? "Demo only"
                                   : `Configure webhook in ${n.provider === "signalwire" ? "SignalWire" : "Twilio"}`}
                               </small>
+                            </td>
+                            <td>
+                              <span className={`badge fallback-${n.fallback ?? "none"}`}>{FALLBACK_LABELS[n.fallback ?? "none"][0]}</span>
+                              <small>{FALLBACK_LABELS[n.fallback ?? "none"][1]}</small>
                             </td>
                           </tr>
                         ))}

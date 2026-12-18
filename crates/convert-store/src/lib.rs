@@ -6,6 +6,7 @@ pub mod connections;
 pub mod conversions;
 pub mod delivery;
 pub mod dni;
+pub mod fallback;
 pub mod google;
 pub mod hosted;
 pub mod inquiries;
@@ -46,6 +47,28 @@ pub struct Store {
     pub workspace: Uuid,
 }
 
+fn fallback_status(r: &sqlx::postgres::PgRow) -> FallbackStatus {
+    let set = r
+        .get::<Option<chrono::DateTime<chrono::Utc>>, _>("fallback_set_at")
+        .is_some();
+    let forward: Option<String> = r.get("fallback_destination");
+    let retired = r
+        .get::<Option<chrono::DateTime<chrono::Utc>>, _>("fallback_deleted_at")
+        .is_some();
+    if r.get::<bool, _>("is_demo") {
+        FallbackStatus::NotApplicable
+    } else if r.get::<bool, _>("fallback_custom") {
+        FallbackStatus::Custom
+    } else {
+        match forward {
+            Some(_) if !set || retired => FallbackStatus::None,
+            Some(d) if d == r.get::<String, _>("destination") => FallbackStatus::Active,
+            Some(_) => FallbackStatus::OutOfDate,
+            None => FallbackStatus::None,
+        }
+    }
+}
+
 impl Store {
     pub async fn connect(url: &str, workspace: Uuid) -> Result<Self> {
         Ok(Self {
@@ -65,7 +88,7 @@ impl Store {
     }
     pub async fn numbers(&self) -> Result<Vec<TrackingNumber>> {
         let rows =
-            sqlx::query("SELECT * FROM tracking_numbers WHERE workspace_id=$1 AND released_at IS NULL ORDER BY label")
+            sqlx::query("SELECT n.*,f.destination AS fallback_destination,f.deleted_at AS fallback_deleted_at FROM tracking_numbers n LEFT JOIN carrier_fallbacks f ON f.workspace_id=n.workspace_id AND f.id=n.fallback_id WHERE n.workspace_id=$1 AND n.released_at IS NULL ORDER BY n.label")
                 .bind(self.workspace)
                 .fetch_all(&self.pool)
                 .await?;
@@ -86,6 +109,7 @@ impl Store {
                 is_demo: r.get("is_demo"),
                 purchased: r.get::<Option<String>, _>("carrier_sid").is_some(),
                 release_requested_at: r.get("release_requested_at"),
+                fallback: fallback_status(r),
             })
             .collect())
     }

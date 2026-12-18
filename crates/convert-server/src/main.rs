@@ -5,6 +5,7 @@ mod chat;
 mod connections;
 mod conversions;
 mod delivery;
+mod fallback;
 mod google;
 mod google_review;
 mod hosted;
@@ -51,6 +52,17 @@ enum Command {
     SeedDemo,
     /// Reconcile purchase intents and billing holds once; never buy new numbers.
     ReconcileNumberPurchases,
+    /// Set each tracked number's carrier voice fallback URL to a carrier-hosted forward
+    /// to its destination, and delete forwards no number uses. Idempotent. Run it
+    /// explicitly; it never runs on startup or deploy.
+    BackfillCarrierFallback {
+        /// List what would change without calling any carrier write API.
+        #[arg(long)]
+        dry_run: bool,
+        /// Only this workspace (default: every workspace).
+        #[arg(long)]
+        workspace: Option<Uuid>,
+    },
 }
 #[derive(Clone)]
 struct App {
@@ -172,6 +184,18 @@ async fn main() -> anyhow::Result<()> {
         managed::reconcile_purchases(&app).await?;
         managed::settle_reservations(&app).await?;
         println!("{}", app.store.purchase_recovery_summary().await?);
+        return Ok(());
+    }
+    if let Some(Command::BackfillCarrierFallback { dry_run, workspace }) = cli.command {
+        anyhow::ensure!(
+            app.vault.is_some(),
+            "VISICONVERT_ENCRYPTION_KEY is required to read carrier credentials"
+        );
+        if dry_run {
+            println!("Dry run: no carrier changes will be made.");
+        }
+        let summary = fallback::backfill(&app, workspace, !dry_run, &mut std::io::stdout()).await?;
+        println!("{summary}");
         return Ok(());
     }
     let address: SocketAddr = std::env::var("LISTEN_ADDR")
@@ -815,6 +839,8 @@ mod public_api_tests;
 #[cfg(test)]
 mod signalwire_tests;
 
+#[cfg(test)]
+mod fallback_tests;
 #[cfg(test)]
 mod managed_tests;
 

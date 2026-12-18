@@ -1,6 +1,6 @@
 //! SignalWire Compatibility API. Verification is read-only; only `purchase` and `release`
 //! change carrier inventory, and callers must gate them explicitly.
-use super::twilio_api::{Inventory, Number};
+use super::twilio_api::{Forward, Inventory, Number, Routing};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -375,9 +375,21 @@ impl Client {
         phone: &str,
         voice_url: &str,
         status_url: &str,
+        fallback_url: Option<&str>,
         purchase_marker: &str,
     ) -> Result<Number, Error> {
         convert_domain::us_number(phone).map_err(|_| Error::Taken)?;
+        let mut form = vec![
+            ("PhoneNumber", phone),
+            ("FriendlyName", purchase_marker),
+            ("VoiceUrl", voice_url),
+            ("VoiceMethod", "POST"),
+            ("StatusCallback", status_url),
+            ("StatusCallbackMethod", "POST"),
+        ];
+        if let Some(url) = fallback_url {
+            form.extend([("VoiceFallbackUrl", url), ("VoiceFallbackMethod", "POST")]);
+        }
         let value = self
             .call(
                 reqwest::Method::POST,
@@ -386,14 +398,7 @@ impl Client {
                 token,
                 "/IncomingPhoneNumbers",
                 &[],
-                Some(&[
-                    ("PhoneNumber", phone),
-                    ("FriendlyName", purchase_marker),
-                    ("VoiceUrl", voice_url),
-                    ("VoiceMethod", "POST"),
-                    ("StatusCallback", status_url),
-                    ("StatusCallbackMethod", "POST"),
-                ]),
+                Some(&form),
             )
             .await
             .map_err(|error| match error {
@@ -438,6 +443,166 @@ impl Client {
             Err(error) => Err(error),
         }
     }
+
+    /// The routing of one number in this project, by exact phone number.
+    pub async fn routing(
+        &self,
+        space: &str,
+        account: &str,
+        token: &str,
+        phone: &str,
+    ) -> Result<Option<Routing>, Error> {
+        let value = self
+            .get(
+                space,
+                account,
+                token,
+                "/IncomingPhoneNumbers",
+                &[("PhoneNumber", phone)],
+            )
+            .await?;
+        let entries = value["incoming_phone_numbers"]
+            .as_array()
+            .ok_or(Error::Response)?;
+        for entry in entries {
+            if entry["account_sid"].as_str() != Some(account) {
+                return Err(Error::Response);
+            }
+            let routing = Routing::from_value(entry).ok_or(Error::Response)?;
+            if routing.phone_number == phone {
+                if !valid_id(&routing.sid) {
+                    return Err(Error::Response);
+                }
+                return Ok(Some(routing));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Sets only the number's voice fallback URL (POST). Its voice URL is untouched.
+    pub async fn set_voice_fallback(
+        &self,
+        space: &str,
+        account: &str,
+        token: &str,
+        sid: &str,
+        url: &str,
+    ) -> Result<(), Error> {
+        if !valid_id(sid) {
+            return Err(Error::Response);
+        }
+        let value = self
+            .call(
+                reqwest::Method::POST,
+                space,
+                account,
+                token,
+                &format!("/IncomingPhoneNumbers/{sid}"),
+                &[],
+                Some(&[("VoiceFallbackUrl", url), ("VoiceFallbackMethod", "POST")]),
+            )
+            .await?;
+        if value["sid"] != sid || value["account_sid"] != account {
+            return Err(Error::Response);
+        }
+        Ok(())
+    }
+
+    /// Creates a cXML Script (LaML Bin) that forwards calls to the destination. The
+    /// carrier serves it at the returned URL, independent of VisiConvert.
+    pub async fn create_forward(
+        &self,
+        space: &str,
+        account: &str,
+        token: &str,
+        name: &str,
+        destination: &str,
+    ) -> Result<Forward, Error> {
+        let contents = super::twilio::fallback_forward(destination).map_err(|_| Error::Rejected)?;
+        let value = self
+            .call(
+                reqwest::Method::POST,
+                space,
+                account,
+                token,
+                "/LamlBins",
+                &[],
+                Some(&[("Name", name), ("Contents", &contents)]),
+            )
+            .await?;
+        bin(&value, space, account)
+    }
+
+    /// Finds a bin VisiConvert created, by its exact name.
+    pub async fn find_forward(
+        &self,
+        space: &str,
+        account: &str,
+        token: &str,
+        name: &str,
+    ) -> Result<Option<Forward>, Error> {
+        let value = self
+            .get(
+                space,
+                account,
+                token,
+                "/LamlBins",
+                &[("Name", name), ("PageSize", "50")],
+            )
+            .await?;
+        let bins = value["laml_bins"].as_array().ok_or(Error::Response)?;
+        match bins.iter().find(|b| b["name"] == name) {
+            Some(b) => bin(b, space, account).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Deletes a bin VisiConvert created. One that is already gone succeeds.
+    pub async fn delete_forward(
+        &self,
+        space: &str,
+        account: &str,
+        token: &str,
+        sid: &str,
+    ) -> Result<(), Error> {
+        if !valid_id(sid) {
+            return Err(Error::Response);
+        }
+        match self
+            .call(
+                reqwest::Method::DELETE,
+                space,
+                account,
+                token,
+                &format!("/LamlBins/{sid}"),
+                &[],
+                None,
+            )
+            .await
+        {
+            Ok(_) | Err(Error::Missing) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// A bin is only accepted if the carrier serves it over HTTPS from SignalWire.
+fn bin(value: &Value, space: &str, account: &str) -> Result<Forward, Error> {
+    let sid = value["sid"].as_str().unwrap_or("");
+    let url = value["request_url"].as_str().unwrap_or("");
+    let served = reqwest::Url::parse(url).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.query().is_none()
+            && u.host_str()
+                .is_some_and(|h| h == space || h.ends_with(".signalwire.com"))
+    });
+    if !valid_id(sid) || value["account_sid"] != account || !served {
+        return Err(Error::Response);
+    }
+    Ok(Forward {
+        sid: sid.into(),
+        url: url.into(),
+    })
 }
 
 /// Only a single SignalWire Space label is accepted; callers cannot supply URLs or paths.

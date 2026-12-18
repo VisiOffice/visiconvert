@@ -53,7 +53,7 @@ visiconvert leads list --since 15m
 ```
 
 :::caution
-Before you send customer calls through the beta, set a fallback URL on each number in Twilio and test it with VisiConvert stopped. That way calls still reach you if your server is down.
+Before you send customer calls through the beta, make sure each number has a fallback URL, and test it with VisiConvert stopped. That way calls still reach you if your server is down. The operator can set a Twilio-hosted fallback on every number with the [carrier fallback](/guides/carrier-fallback/) backfill.
 :::
 
 ## Changing or disconnecting

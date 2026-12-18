@@ -45,8 +45,11 @@ their private `.env`. Hosted operators supply it to the engine environment.
    **Connections** into the Twilio number configuration, both with HTTP POST.
    The engine supplies the scoped dial-completion URL in its returned TwiML.
 6. Place a test call. Verify the destination rings, source attribution appears,
-   and the final call outcome is recorded. Independently configure and test
-   Twilio's fallback with the engine/database unavailable.
+   and the final call outcome is recorded. Configure and test Twilio's fallback
+   with the engine/database unavailable. The operator command
+   `convert-server backfill-carrier-fallback` (run `--dry-run` first) sets each
+   routed number's VoiceFallbackUrl to a Twilio Studio Flow that dials the
+   destination; it never changes the voice URL or a fallback it did not create.
 
 The adapter currently uses Twilio's default US1 REST API. It accepts +1 phone
 number syntax; it does not establish country eligibility, destination dialing

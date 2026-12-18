@@ -91,7 +91,7 @@ impl From<twilio_api::Error> for ApiError {
     fn from(error: twilio_api::Error) -> Self {
         let status = match error {
             twilio_api::Error::Credentials | twilio_api::Error::Number => StatusCode::BAD_REQUEST,
-            twilio_api::Error::Unavailable | twilio_api::Error::Response => StatusCode::BAD_GATEWAY,
+            _ => StatusCode::BAD_GATEWAY,
         };
         Self(status, error.to_string())
     }

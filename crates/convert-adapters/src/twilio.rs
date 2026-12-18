@@ -76,6 +76,15 @@ pub fn forward(
     ))
 }
 
+/// The carrier-hosted fallback: rings the destination the same way the engine does, with
+/// no callbacks, so it keeps working while VisiConvert is unreachable.
+pub fn fallback_forward(destination: &str) -> Result<String, convert_domain::ValidationError> {
+    convert_domain::us_number(destination)?;
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Dial answerOnBridge=\"true\" timeout=\"25\" record=\"do-not-record\"><Number>{destination}</Number></Dial></Response>"
+    ))
+}
+
 pub const HANGUP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Hangup/></Response>";
 
 pub fn valid_sid(value: &str, prefix: &str) -> bool {

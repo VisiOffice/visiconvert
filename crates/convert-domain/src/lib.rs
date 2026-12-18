@@ -184,6 +184,28 @@ pub struct TrackingNumber {
     /// Set while a purchased number is in its release hold. It still forwards calls.
     #[serde(default)]
     pub release_requested_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Whether the carrier will still ring the destination if VisiConvert is unreachable.
+    #[serde(default)]
+    pub fallback: FallbackStatus,
+}
+
+/// The carrier voice fallback VisiConvert keeps for a tracking number. It reflects what
+/// VisiConvert last set or observed at the carrier; the operator backfill re-checks it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FallbackStatus {
+    /// A carrier-hosted forward to the current destination is set.
+    Active,
+    /// A carrier-hosted forward is set, but to an earlier destination.
+    OutOfDate,
+    /// The carrier number already had a fallback URL that VisiConvert did not create.
+    /// It is left alone.
+    Custom,
+    /// No fallback is set yet (or it has not been checked).
+    #[default]
+    None,
+    /// Demo numbers have no carrier routing.
+    NotApplicable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

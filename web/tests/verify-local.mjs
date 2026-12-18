@@ -453,6 +453,12 @@ try {
       await form.getByRole("button", { name: "Register number" }).click();
       await page.getByText("Verification line", { exact: true }).waitFor();
       assert.equal((await api("/numbers")).body[0].destination, "+12025550106");
+      // Offline registrations have no carrier fallback until the operator backfill sets one.
+      assert.equal((await api("/numbers")).body[0].fallback, "none");
+      await page
+        .getByRole("row", { name: /Verification line/ })
+        .getByText("Not set", { exact: true })
+        .waitFor();
       await page
         .getByRole("button", { name: "Connections", exact: true })
         .click();

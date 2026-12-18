@@ -212,6 +212,17 @@ async fn purchase(
     }
     let project = c.project_id.to_string();
     let prefix = signalwire::webhook_prefix(&a, access.store.workspace);
+    // The carrier-hosted forward keeps calls ringing if VisiConvert is unreachable. A
+    // failure here never blocks the purchase; the operator backfill sets it later.
+    let fallback = match fallback::purchase_forward(&a, &access.store, &c, &token, &n.destination)
+        .await
+    {
+        Ok(forward) => Some(forward),
+        Err(error) => {
+            tracing::warn!(workspace = %access.store.workspace, %error, "Carrier fallback unavailable; buying without it");
+            None
+        }
+    };
     let bought = match a
         .signalwire_client
         .purchase(
@@ -221,6 +232,7 @@ async fn purchase(
             &n.phone_number,
             &format!("{prefix}/voice"),
             &format!("{prefix}/status"),
+            fallback.as_ref().and_then(|f| f.url.as_deref()),
             &purchase_marker(access.store.workspace, input.request_id),
         )
         .await
@@ -247,7 +259,14 @@ async fn purchase(
         .finish_purchase(input.request_id, &n, &bought.sid)
         .await
     {
-        Ok(id) => Ok(Json(json!({"id": id, "phone_number": n.phone_number}))),
+        Ok(id) => {
+            if let Some(forward) = &fallback
+                && let Err(error) = access.store.set_number_fallback(id, forward.id).await
+            {
+                tracing::warn!(workspace = %access.store.workspace, %error, "Carrier fallback not recorded; backfill will record it");
+            }
+            Ok(Json(json!({"id": id, "phone_number": n.phone_number})))
+        }
         Err(error) => {
             if matches!(
                 error,
@@ -538,6 +557,17 @@ pub async fn release_due(a: &App) -> anyhow::Result<usize> {
             Ok(()) => {
                 store.mark_released(due.number_id).await?;
                 released += 1;
+                // Delete fallback forwards no remaining number uses.
+                match fallback::cleanup(a, &store, true).await {
+                    Ok(lines) => {
+                        for line in lines.iter().filter(|l| !l.ends_with(": deleted")) {
+                            tracing::warn!(workspace = %due.workspace_id, "Fallback cleanup: {line}");
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(workspace = %due.workspace_id, %error, "Fallback cleanup will retry")
+                    }
+                }
             }
             Err(error) => {
                 tracing::warn!(workspace = %due.workspace_id, %error, "Number release failed; will retry")
