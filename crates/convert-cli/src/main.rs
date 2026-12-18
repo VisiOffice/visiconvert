@@ -363,7 +363,14 @@ async fn run(cli: Cli) -> Result<()> {
                 .collect();
             output(json, &numbers, || {
                 table(
-                    &["NUMBER", "FORWARDS TO", "SOURCE", "CAMPAIGN", "LABEL"],
+                    &[
+                        "NUMBER",
+                        "FORWARDS TO",
+                        "SOURCE",
+                        "CAMPAIGN",
+                        "LABEL",
+                        "FALLBACK",
+                    ],
                     numbers
                         .iter()
                         .map(|n| {
@@ -373,6 +380,10 @@ async fn run(cli: Cli) -> Result<()> {
                                 n.source.clone(),
                                 n.campaign.clone(),
                                 n.label.clone(),
+                                serde_json::to_value(n.fallback)
+                                    .ok()
+                                    .and_then(|v| v.as_str().map(|s| s.replace('_', " ")))
+                                    .unwrap_or_default(),
                             ]
                         })
                         .collect(),

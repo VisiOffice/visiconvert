@@ -1598,3 +1598,6 @@ select.goal-select { text-transform: none; }
 .meta-saved .site-diagnostics { margin-bottom: 10px; }
 .meta-connection .site-toggle input { flex: none; }
 .meta-checklist { margin-top: 16px; }
+.badge.fallback-active { background: #dcfce7; color: #166534; }
+.badge.fallback-out_of_date, .badge.fallback-none { background: #fef3c7; color: #92400e; }
+.badge.fallback-custom, .badge.fallback-not_applicable { background: #f3f4f6; color: #4b5563; }

@@ -151,6 +151,7 @@ async fn add_number(
         is_demo: false,
         purchased: false,
         release_requested_at: None,
+        fallback: Default::default(),
     });
     Ok(Json(json!({"ok": true})))
 }

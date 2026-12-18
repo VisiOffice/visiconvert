@@ -26,6 +26,8 @@ export type TrackingNumber = {
   source: string;
   campaign: string;
   is_demo: boolean;
+  /** Carrier voice fallback: keeps calls ringing if VisiConvert is unreachable. */
+  fallback?: "active" | "out_of_date" | "custom" | "none" | "not_applicable";
 };
 export type Summary = {
   source: string;

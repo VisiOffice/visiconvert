@@ -200,10 +200,6 @@ async fn migration_preserves_existing_reviews_ids_and_booking_values() {
         "legacy",
         "Old binaries must never produce safe-to-cancel intents"
     );
-    let numbers = store.numbers().await.unwrap();
-    assert_eq!(numbers[0].provider, convert_domain::PhoneProvider::Twilio);
-    assert!(!numbers[0].purchased);
-    assert!(numbers[0].release_requested_at.is_none());
     assert!(
         sqlx::query("INSERT INTO tracking_numbers(id,workspace_id,label,phone_number,destination,source,campaign) VALUES($1,$2,'Duplicate','+12025550411','+12025550415','Legacy source','Legacy campaign')")
             .bind(Uuid::new_v4())
@@ -266,9 +262,16 @@ async fn migration_preserves_existing_reviews_ids_and_booking_values() {
         include_str!("../migrations/0030_oauth_auth_failed.sql"),
         include_str!("../migrations/0031_chat_leads.sql"),
         include_str!("../migrations/0032_api_key_alerts.sql"),
+        include_str!("../migrations/0033_carrier_fallbacks.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pool).await.unwrap();
     }
+    // Pre-existing numbers stay Twilio, unpurchased, and have no carrier fallback yet.
+    let numbers = store.numbers().await.unwrap();
+    assert_eq!(numbers[0].provider, convert_domain::PhoneProvider::Twilio);
+    assert!(!numbers[0].purchased);
+    assert!(numbers[0].release_requested_at.is_none());
+    assert_eq!(numbers[0].fallback, convert_domain::FallbackStatus::None);
     let keys = store.api_keys().await.unwrap();
     assert!(keys["keys"].as_array().unwrap().is_empty());
     assert!(keys["history"].as_array().unwrap().is_empty());

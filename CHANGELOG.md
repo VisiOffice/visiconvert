@@ -1,3 +1,21 @@
+## Unreleased — Carrier fallback keeps calls ringing when VisiConvert is down
+
+- Numbers bought through VisiConvert now get a carrier voice fallback URL: a SignalWire
+  cXML Script (LaML Bin) that dials the destination with the same 25-second timeout. If
+  VisiConvert is unreachable, the carrier rings the business instead of playing an error.
+  One script per destination is shared across numbers.
+- `convert-server backfill-carrier-fallback [--dry-run] [--workspace ID]` sets the same
+  fallback on existing SignalWire numbers and on Twilio numbers (a Twilio Studio Flow).
+  It only touches numbers whose voice URL points at VisiConvert, never changes the voice
+  URL, leaves fallback URLs it did not create alone, and is idempotent. It never runs on
+  its own. It also deletes forwards no number has used for an hour; forwards VisiConvert
+  did not create are never deleted. Released numbers trigger the same cleanup.
+- Numbers report `fallback` (`active`, `out_of_date`, `custom`, `none`,
+  `not_applicable`) in the API, `visiconvert numbers list` and the Tracking numbers page.
+- Calls that ring through the fallback are not tracked; the docs explain how to find them
+  in the carrier's call log.
+- Migration 0033 adds `carrier_fallbacks` and fallback columns on `tracking_numbers`.
+
 ## Unreleased — Meta connect accepts Events Manager tokens
 
 - Saving a Meta connection, and `check_meta_destination`, now verify the token by sending
